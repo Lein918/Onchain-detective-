@@ -1,5 +1,21 @@
 import os, re, json, time, urllib.request, urllib.error
 from datetime import datetime
+class _Resp:
+    def __init__(self, d):
+        self.d = d
+    def json(self):
+        return self.d
+
+class requests:
+    @staticmethod
+    def get(url, params=None, timeout=40):
+        q = "?" + "&".join(
+            f"{k}={v}" for k, v in (params or {}).items()
+        )
+        with urllib.request.urlopen(
+            url + q, timeout=timeout
+        ) as r:
+            return _Resp(json.load(r))
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 BS_KEY = os.environ["BLOCKSCOUT_API_KEY"]
