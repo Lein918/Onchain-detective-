@@ -64,6 +64,58 @@ def send(chat_id, text):
     except Exception as e:
         print("send error", e)
 
+MORE = {}
+
+def send_btn(chat_id, text, tx):
+    if not tx:
+        send(chat_id, text)
+        return
+    MORE[tx[2:18]] = tx
+    kb = {"inline_keyboard": [[
+        {"text": "Tell me more",
+         "callback_data": "more:" + tx[2:18]}
+    ]]}
+    try:
+        http_json(f"{TG}/sendMessage", {
+            "chat_id": chat_id, "text": text,
+            "disable_web_page_preview": True,
+            "reply_markup": kb})
+    except Exception as e:
+        print("send_btn error", e)
+
+def handle_more(chat_id, tx):
+    d = bs(5042, f"/transactions/{tx}")
+    if not d:
+        send(chat_id, "Could not fetch details.")
+        return
+    ts = (d.get("timestamp") or "")[:19].replace("T", " ")
+    date, _, tim = ts.partition(" ")
+    fee = ((d.get("fee") or {}).get("value") or 0)
+    try:
+        fee = int(fee) / 10**18
+    except Exception:
+        fee = 0
+    tr = bs(5042, f"/transactions/{tx}/token-transfers")
+    items = (tr or {}).get("items") or []
+    t = items[0] if items else {}
+    tot = t.get("total") or {}
+    dec = int(tot.get("decimals") or 18)
+    amt = int(tot.get("value") or 0) / 10**dec
+    tok = t.get("token") or {}
+    rate = float(tok.get("exchange_rate") or 0)
+    frm = (t.get("from") or d.get("from") or {}).get("hash", "?")
+    to = (t.get("to") or d.get("to") or {}).get("hash", "?")
+    send(chat_id,
+        f"1. Date: {date}\n"
+        f"2. Time: {tim} UTC\n"
+        f"3. USD: ${amt*rate:,.2f}\n"
+        f"4. Amount: {amt:,.4f}\n"
+        f"5. Token: {tok.get('name','?')} ({tok.get('symbol','?')})\n"
+        f"6. Sender: {frm}\n"
+        f"7. Receiver: {to}\n"
+        f"8. Network fee: {fee:.6f}\n"
+        f"9. Hash: {tx}")
+
 def short(a):
     return f"{a[:6]}...{a[-4:]}" if a and len(a) > 12 else (a or "?")
 
@@ -136,7 +188,7 @@ def check_trackers():
     for chat_id, seen in list(trackers.items()):
         new = [t for t in reversed(items) if transfer_key(t) not in seen]
         for t in new:
-            send(chat_id, "🚨 New Arch transaction\n\n" + format_transfer(t))
+            send_btn(chat_id, "🚨 New Arch transaction\n\n" + format_transfer(t), t.get("transaction_hash"))
             seen.add(transfer_key(t))
         # keep memory small
         if len(seen) > 200:
@@ -216,6 +268,18 @@ def main():
             data = r.json()
             for upd in data.get("result", []):
                 offset = upd["update_id"] + 1
+    
+        cb = upd.get("callback_query")
+            if cb:
+                dc = cb.get("data") or ""
+                cid = ((cb.get("message") or {}).get("chat") or {}).get("id")
+                if dc.startswith("more:") and cid:
+                    tx = MORE.get(dc[5:])
+                    if tx:
+                        handle_more(cid, tx)
+                    else:
+                        send(cid, "Details expired, send the tx hash.")
+                continue
                 msg = upd.get("message") or {}
                 chat = msg.get("chat") or {}
                 chat_id = chat.get("id")
