@@ -1,0 +1,174 @@
+import os, re, json, time, urllib.request, urllib.error
+from datetime import datetime
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+BS_KEY = os.environ["BLOCKSCOUT_API_KEY"]
+TG = f"https://api.telegram.org/bot{BOT_TOKEN}"
+
+CHAINS = [
+    ("Ink", 57073, "ETH"),
+    ("Ethereum", 1, "ETH"),
+    ("Arbitrum", 42161, "ETH"),
+    ("Optimism", 10, "ETH"),
+    ("Polygon", 137, "POL"),
+]
+
+ARCH = "0xb816F5951a2e568d6EAE351443c789C4F9Fb55A7"
+ARCH_POOL = "0x9f096a3a10096C36282C6a0A96e4Fa284bdb7a70"
+INK = 57073
+
+trackers = {}      # chat_id -> set of last seen transfer keys
+watchers = {}      # chat_id -> {wallet: last_tx_hash}
+
+def http_json(url, data=None):
+    for attempt in range(3):
+        try:
+            body = json.dumps(data).encode() if data else None
+            req = urllib.request.Request(url, data=body, headers={
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0",
+                "Authorization": f"Bearer {BS_KEY}",
+            })
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 2:
+                time.sleep(3 * (attempt + 1))
+                continue
+            raise
+    return {}
+
+def bs(chain_id, path):
+    sep = "&" if "?" in path else "?"
+    return http_json(f"https://api.blockscout.com/{chain_id}/api/v2{path}{sep}apikey={BS_KEY}")
+
+def send(chat_id, text):
+    try:
+        http_json(f"{TG}/sendMessage", {"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+    except Exception as e:
+        print("send error", e)
+
+def short(a):
+    return f"{a[:6]}...{a[-4:]}" if a and len(a) > 12 else (a or "?")
+
+def fmt_amount(raw, decimals):
+    try:
+        v = int(raw) / (10 ** int(decimals or 18))
+    except Exception:
+        return "?"
+    if v >= 1000:
+        return f"{v:,.0f}"
+    if v >= 1:
+        return f"{v:,.2f}"
+    return f"{v:.6f}".rstrip("0").rstrip(".")
+
+def clean_symbol(s):
+    s = re.sub(r"[^A-Za-z0-9 ]", "", s or "")[:12].strip()
+    return s or "TOKEN"
+
+# ---------- Arch / token tracking ----------
+def arch_transfers(limit=10):
+    data = bs(INK, f"/tokens/{ARCH}/transfers")
+    return data.get("items", [])[:limit]
+
+def transfer_key(t):
+    return f"{t.get('tx_hash')}-{t.get('from',{}).get('hash')}-{t.get('to',{}).get('hash')}-{t.get('total',{}).get('value')}"
+
+def format_transfer(t):
+    frm = (t.get("from") or {}).get("hash", "")
+    to = (t.get("to") or {}).get("hash", "")
+    total = t.get("total") or {}
+    amount = fmt_amount(total.get("value", "0"), total.get("decimals", 18))
+    if frm.lower() == ARCH_POOL.lower():
+        kind = "🟢 BUY"
+        wallet = to
+    elif to.lower() == ARCH_POOL.lower():
+        kind = "🔴 SELL"
+        wallet = frm
+    else:
+        kind = "⚪ TRANSFER"
+        wallet = frm
+    ts = (t.get("timestamp") or "")[:16].replace("T", " ")
+    return (f"{kind}  {amount} Arch\n"
+            f"Wallet: {short(wallet)}\n"
+            f"From: {short(frm)}  To: {short(to)}\n"
+            f"Time: {ts} UTC\n"
+            f"Tx: https://explorer.inkonchain.com/tx/{t.get('tx_hash')}")
+
+def handle_arch(chat_id):
+    try:
+        items = arch_transfers(10)
+    except Exception as e:
+        send(chat_id, f"Arch lookup failed: {e}")
+        return
+    if not items:
+        send(chat_id, "No Arch transactions found yet.")
+        return
+    trackers[chat_id] = {transfer_key(t) for t in items}
+    msg = "🕵️ Latest Arch transactions (Ink)\n\n" + "\n\n".join(format_transfer(t) for t in items)
+    msg += "\n\n✅ Live tracking ON. I'll alert you on every new Arch transaction. Send /stop to turn off."
+    send(chat_id, msg[:4000])
+
+def check_trackers():
+    if not trackers:
+        return
+    try:
+        items = arch_transfers(20)
+    except Exception as e:
+        print("tracker error", e)
+        return
+    for chat_id, seen in list(trackers.items()):
+        new = [t for t in reversed(items) if transfer_key(t) not in seen]
+        for t in new:
+            send(chat_id, "🚨 New Arch transaction\n\n" + format_transfer(t))
+            seen.add(transfer_key(t))
+        # keep memory small
+        if len(seen) > 200:
+            trackers[chat_id] = {transfer_key(t) for t in items}
+
+# ---------- Tx lookup (A) ----------
+def handle_tx(chat_id, tx_hash):
+    for name, chain_id, symbol in CHAINS:
+        try:
+            t = bs(chain_id, f"/transactions/{tx_hash}")
+        except Exception:
+            time.sleep(0.6)
+            continue
+        if not t or not t.get("hash"):
+            time.sleep(0.6)
+            continue
+        value = fmt_amount(t.get("value", "0"), 18)
+        fee = (t.get("fee") or {}).get("value", "0")
+        send(chat_id,
+             f"🧾 Transaction on {name}\n"
+             f"Status: {t.get('status') or t.get('result') or 'confirmed'}\n"
+             f"From: {short((t.get('from') or {}).get('hash',''))}\n"
+             f"To: {short((t.get('to') or {}).get('hash',''))}\n"
+             f"Value: {value} {symbol}\n"
+             f"Fee: {fmt_amount(fee, 18)} {symbol}\n"
+             f"Time: {(t.get('timestamp') or '')[:16].replace('T',' ')} UTC\n"
+             f"Hash: {tx_hash}")
+        return
+    send(chat_id, "Transaction not found on Ink, Ethereum, Arbitrum, Optimism or Polygon.")
+
+# ---------- Wallet balance + watch (B) ----------
+def handle_wallet(chat_id, addr):
+    lines = [f"👛 {short(addr)}\n"]
+    for name, chain_id, symbol in CHAINS:
+        try:
+            info = bs(chain_id, f"/addresses/{addr}")
+            bal = int(info.get("coin_balance") or 0) / 1e18
+            rate = float(info.get("exchange_rate") or 0)
+            lines.append(f"{name}: {bal:.6f} {symbol} (${bal*rate:,.2f})")
+            tokens = bs(chain_id, f"/addresses/{addr}/token-balances")
+            shown = []
+            for tok in tokens if isinstance(tokens, list) else []:
+                meta = tok.get("token") or {}
+                price = float(meta.get("exchange_rate") or 0)
+                if price <= 0:
+                    continue
+                amount = int(tok.get("value") or 0) / (10 ** int(meta.get("decimals") or 18))
+                usd = amount * price
+                if usd < 1:
+                    continue
+                shown.append((usd, f"  {clean_symbol(meta.get('symbol'))}: {amount:,.2f} (${usd:
