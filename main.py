@@ -88,7 +88,7 @@ def arch_transfers(limit=10):
     return data.get("items", [])[:limit]
 
 def transfer_key(t):
-    return f"{t.get('tx_hash')}-{t.get('from',{}).get('hash')}-{t.get('to',{}).get('hash')}-{t.get('total',{}).get('value')}"
+    return f"{t.get('transaction_hash')}-{t.get('from',{}).get('hash')}-{t.get('to',{}).get('hash')}-{t.get('total',{}).get('value')}"
 
 def format_transfer(t):
     frm = (t.get("from") or {}).get("hash", "")
@@ -109,7 +109,7 @@ def format_transfer(t):
             f"Wallet: {short(wallet)}\n"
             f"From: {short(frm)}  To: {short(to)}\n"
             f"Time: {ts} UTC\n"
-            f"Tx: https://explorer.inkonchain.com/tx/{t.get('tx_hash')}")
+            f"Tx: https://explorer.inkonchain.com/tx/{t.get('transaction_hash')}")
 
 def handle_arch(chat_id):
     try:
