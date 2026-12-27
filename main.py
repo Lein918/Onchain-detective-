@@ -14,9 +14,11 @@ CHAINS = [
 
 def http_json(url, headers=None, data=None):
     req = urllib.request.Request(url, headers=headers or {}, data=data)
+    # Blockscout's firewall rejects urllib's default User-Agent with a 403
+    req.add_header("User-Agent", "onchain-detective/1.0")
     if data:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=40) as r:
         return json.loads(r.read().decode())
 
 def send(chat_id, text):
@@ -48,7 +50,8 @@ def check_wallet(addr):
         try:
             info = bs(cid, f"/addresses/{addr}")
             balance = int(info.get("coin_balance") or 0) / 1e18
-            txs = info.get("transactions_count") or 0
+            # the address endpoint has no transaction count; /counters does
+            txs = bs(cid, f"/addresses/{addr}/counters").get("transactions_count") or 0
             rate = float(info.get("exchange_rate") or 0)
             if balance == 0 and int(txs) == 0:
                 continue
@@ -76,7 +79,8 @@ def check_wallet(addr):
                 print(name, "tokens error", e, flush=True)
             lines.append("")
         except urllib.error.HTTPError as e:
-            lines.append(f"{name}: API error {e.code}")
+            reason = "needs a paid Blockscout plan" if e.code == 402 else f"API error {e.code}"
+            lines.append(f"{name}: {reason}")
         except Exception as e:
             lines.append(f"{name}: error {e}")
     if not found:
