@@ -269,8 +269,8 @@ def main():
             for upd in data.get("result", []):
                 offset = upd["update_id"] + 1
     
-        cb = upd.get("callback_query")
-            if cb:
+                cb = upd.get("callback_query")
+                if cb:
                 dc = cb.get("data") or ""
                 cid = ((cb.get("message") or {}).get("chat") or {}).get("id")
                 if dc.startswith("more:") and cid:
