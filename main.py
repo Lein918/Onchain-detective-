@@ -171,4 +171,58 @@ def handle_wallet(chat_id, addr):
                 usd = amount * price
                 if usd < 1:
                     continue
-                shown.append((usd, f"  {clean_symbol(meta.get('symbol'))}: {amount:,.2f} (${usd:
+                shown.append((usd, f"  {clean_symbol(meta.get('symbol'))}: {amount:,.2f} (${usd:,.2f})"))
+                shown.sort(reverse=True)
+            for _, txt in shown[:5]:
+                lines.append(txt)
+        except Exception:
+            pass
+        time.sleep(0.6)
+    send(chat_id, "\n".join(lines))
+
+def main():
+    offset = None
+    last_check = 0
+    print("Bot started", flush=True)
+    while True:
+        try:
+            if time.time() - last_check > 60:
+                last_check = time.time()
+                check_trackers()
+            params = {"timeout": 30}
+            if offset is not None:
+                params["offset"] = offset
+            r = requests.get(
+                TG + "/getUpdates",
+                params=params,
+                timeout=40,
+            )
+            data = r.json()
+            for upd in data.get("result", []):
+                offset = upd["update_id"] + 1
+                msg = upd.get("message") or {}
+                chat = msg.get("chat") or {}
+                chat_id = chat.get("id")
+                text = (msg.get("text") or "").strip()
+                if not chat_id or not text:
+                    continue
+                low = text.lower()
+                if low.startswith("/start"):
+                    send(chat_id,
+                        "Send a wallet address, "
+                        "a tx hash, or /arch")
+                elif low.startswith("/arch"):
+                    handle_arch(chat_id)
+                elif text.startswith("0x") and len(text) == 66:
+                    handle_tx(chat_id, text)
+                elif text.startswith("0x") and len(text) == 42:
+                    handle_wallet(chat_id, text)
+                else:
+                    send(chat_id,
+                        "Send a wallet, tx hash, or /arch")
+        except Exception as e:
+            print("Error:", e, flush=True)
+            time.sleep(5)
+
+if __name__ == "__main__":
+    main()
