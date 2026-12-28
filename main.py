@@ -139,7 +139,7 @@ def send_holdings(chat_id, to):
             if not r:
                 ca = tk.get("address_hash") or tk.get("address") or ""
                 try:
-                    pairs = (http_json(f"https://api.dexscreener.com  
+                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []  
                     pairs = [p for p in pairs if p.get("chainId") == "ink"]
                     if pairs:
                         r = float(pairs[0].get("priceUsd") or 0)
