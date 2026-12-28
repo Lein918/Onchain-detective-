@@ -115,7 +115,7 @@ def handle_more(chat_id, tx):
         f"7. Receiver: {to}\n"
         f"8. Network fee: {fee:.6f}\n"
         f"9. Hash: {tx}")
-        try:
+      try:
         lines = []
         total = 0
         acc = bs(57073, f"/addresses/{to}") or {}
@@ -137,7 +137,7 @@ def handle_more(chat_id, tx):
             if not r:
                 ca = tk.get("address_hash") or tk.get("address") or ""
                 try:
-                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []
+                    pairs = (http_json(f"https://api.dexscreener.com  
                     pairs = [p for p in pairs if p.get("chainId") == "ink"]
                     if pairs:
                         r = float(pairs[0].get("priceUsd") or 0)
@@ -153,6 +153,7 @@ def handle_more(chat_id, tx):
             send(chat_id, txt[i:i+3500])
     except Exception as e:
         send(chat_id, f"Holdings error: {e}")
+        
 
 def handle_cb(upd):
     cb = upd.get("callback_query")
@@ -345,6 +346,7 @@ def main():
                     handle_tx(chat_id, text)
                 elif text.startswith("0x") and len(text) == 42:
                     handle_wallet(chat_id, text)
+                    send_holdings(chat_id, text)
                 else:
                     send(chat_id,
                         "Send a wallet, tx hash, or /arch")
