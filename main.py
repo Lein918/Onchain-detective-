@@ -115,6 +115,8 @@ def handle_more(chat_id, tx):
         f"7. Receiver: {to}\n"
         f"8. Network fee: {fee:.6f}\n"
         f"9. Hash: {tx}")
+    send_holdings(chat_id, to)
+def send_holdings(chat_id, to):
       try:
         lines = []
         total = 0
