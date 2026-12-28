@@ -115,6 +115,44 @@ def handle_more(chat_id, tx):
         f"7. Receiver: {to}\n"
         f"8. Network fee: {fee:.6f}\n"
         f"9. Hash: {tx}")
+        try:
+        lines = []
+        total = 0
+        acc = bs(57073, f"/addresses/{to}") or {}
+        eth = int(acc.get("coin_balance") or 0) / 10**18
+        er = float(acc.get("exchange_rate") or 0)
+        if eth > 0:
+            lines.append((eth*er, f"ETH: {eth:,.4f} (${eth*er:,.2f})"))
+            total += eth*er
+        bals = bs(57073, f"/addresses/{to}/token-balances") or []
+        for b in bals:
+            tk = b.get("token") or {}
+            if tk.get("type") not in (None, "ERC-20"):
+                continue
+            dec2 = int(tk.get("decimals") or 18)
+            amt2 = int(b.get("value") or 0) / 10**dec2
+            if amt2 <= 0:
+                continue
+            r = float(tk.get("exchange_rate") or 0)
+            if not r:
+                ca = tk.get("address_hash") or tk.get("address") or ""
+                try:
+                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []
+                    pairs = [p for p in pairs if p.get("chainId") == "ink"]
+                    if pairs:
+                        r = float(pairs[0].get("priceUsd") or 0)
+                except Exception:
+                    pass
+            usd = amt2 * r
+            total += usd
+            sym = tk.get("symbol") or tk.get("name") or "?"
+            lines.append((usd, f"{sym}: {amt2:,.4f} (${usd:,.2f})" if r else f"{sym}: {amt2:,.4f} ($?)"))
+        lines.sort(reverse=True)
+        txt = "Receiver holdings (Ink)\n" + "\n".join(x[1] for x in lines) + f"\n\nTotal: ${total:,.2f}"
+        for i in range(0, len(txt), 3500):
+            send(chat_id, txt[i:i+3500])
+    except Exception as e:
+        send(chat_id, f"Holdings error: {e}")
 
 def handle_cb(upd):
     cb = upd.get("callback_query")
