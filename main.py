@@ -84,7 +84,7 @@ def send_btn(chat_id, text, tx):
         print("send_btn error", e)
 
 def handle_more(chat_id, tx):
-    d = bs(5042, f"/transactions/{tx}")
+    d = bs(57073, f"/transactions/{tx}")
     if not d:
         send(chat_id, "Could not fetch details.")
         return
@@ -95,7 +95,7 @@ def handle_more(chat_id, tx):
         fee = int(fee) / 10**18
     except Exception:
         fee = 0
-    tr = bs(5042, f"/transactions/{tx}/token-transfers")
+    tr = bs(57073, f"/transactions/{tx}/token-transfers")
     items = (tr or {}).get("items") or []
     t = items[0] if items else {}
     tot = t.get("total") or {}
