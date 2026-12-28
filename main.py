@@ -116,6 +116,25 @@ def handle_more(chat_id, tx):
         f"8. Network fee: {fee:.6f}\n"
         f"9. Hash: {tx}")
 
+def handle_cb(upd):
+    cb = upd.get("callback_query")
+    if not cb:
+        return False
+    try:
+        http_json(f"{TG}/answerCallbackQuery", {"callback_query_id": cb["id"]})
+    except Exception:
+        pass
+    data = cb.get("data") or ""
+    chat_id = cb["message"]["chat"]["id"]
+    if data.startswith("more:"):
+        tx = MORE.get(data[5:])
+        if tx:
+            handle_more(chat_id, tx)
+        else:
+            send(chat_id, "That button expired. Wait for a new alert.")
+    return True
+    
+
 def short(a):
     return f"{a[:6]}...{a[-4:]}" if a and len(a) > 12 else (a or "?")
 
@@ -269,17 +288,8 @@ def main():
             for upd in data.get("result", []):
                 offset = upd["update_id"] + 1
     
-                cb = upd.get("callback_query")
-                if cb:
-                dc = cb.get("data") or ""
-                cid = ((cb.get("message") or {}).get("chat") or {}).get("id")
-                if dc.startswith("more:") and cid:
-                    tx = MORE.get(dc[5:])
-                    if tx:
-                        handle_more(cid, tx)
-                    else:
-                        send(cid, "Details expired, send the tx hash.")
-                continue
+                if handle_cb(upd):
+                    continue
                 msg = upd.get("message") or {}
                 chat = msg.get("chat") or {}
                 chat_id = chat.get("id")
