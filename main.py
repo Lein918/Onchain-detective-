@@ -59,6 +59,33 @@ def bs(chain_id, path):
     sep = "&" if "?" in path else "?"
     return http_json(f"https://api.blockscout.com/{chain_id}/api/v2{path}{sep}apikey={BS_KEY}")
 
+def dex_prices(addrs):
+    prices = {}
+    addrs = [a for a in addrs if a]
+    for i in range(0, len(addrs), 30):
+        chunk = addrs[i:i+30]
+        url = "https://api.dexscreener.com/tokens/v1/ink/" + ",".join(chunk)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode())
+            pairs = data if isinstance(data, list) else (data.get("pairs") or [])
+            best = {}
+            for p in pairs:
+                base = ((p.get("baseToken") or {}).get("address") or "").lower()
+                if not base:
+                    continue
+                liq = float(((p.get("liquidity") or {}).get("usd")) or 0)
+                if base not in best or liq > best[base][0]:
+                    best[base] = (liq, float(p.get("priceUsd") or 0))
+            for addr, (_, price) in best.items():
+                if price:
+                    prices[addr] = price
+        except Exception as e:
+            print("dex error", e)
+        time.sleep(0.3)
+    return prices
+
 def send(chat_id, text):
     try:
         http_json(f"{TG}/sendMessage", {"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
@@ -104,6 +131,9 @@ def handle_more(chat_id, tx):
     amt = int(tot.get("value") or 0) / 10**dec
     tok = t.get("token") or {}
     rate = float(tok.get("exchange_rate") or 0)
+    if not rate:
+        ca = (tok.get("address_hash") or tok.get("address") or "").lower()
+        rate = dex_prices([ca]).get(ca, 0)
     frm = (t.get("from") or d.get("from") or {}).get("hash", "?")
     to = (t.get("to") or d.get("to") or {}).get("hash", "?")
     send(chat_id,
@@ -129,6 +159,7 @@ def send_holdings(chat_id, to):
             lines.append((eth*er, f"ETH: {eth:,.4f} (${eth*er:,.2f})"))
             total += eth*er
         bals = bs(57073, f"/addresses/{to}/token-balances") or []
+        coins = []
         for b in bals:
             tk = b.get("token") or {}
             if tk.get("type") not in (None, "ERC-20"):
@@ -137,16 +168,11 @@ def send_holdings(chat_id, to):
             amt2 = int(b.get("value") or 0) / 10**dec2
             if amt2 <= 0:
                 continue
-            r = float(tk.get("exchange_rate") or 0)
-            if not r:
-                ca = tk.get("address_hash") or tk.get("address") or ""
-                try:
-                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []
-                    pairs = [p for p in pairs if p.get("chainId") == "ink"]
-                    if pairs:
-                        r = float(pairs[0].get("priceUsd") or 0)
-                except Exception:
-                    pass
+            ca = (tk.get("address_hash") or tk.get("address") or "").lower()
+            coins.append((tk, amt2, ca))
+        prices = dex_prices([ca for _, _, ca in coins])
+        for tk, amt2, ca in coins:
+            r = float(tk.get("exchange_rate") or 0) or prices.get(ca, 0)
             usd = amt2 * r
             total += usd
             sym = tk.get("symbol") or tk.get("name") or "?"
@@ -284,23 +310,21 @@ def handle_wallet(chat_id, addr):
         rate = float(info.get("exchange_rate") or 0)
         lines.append(f"Ink: {bal:.6f} ETH (${bal*rate:,.2f})")
         tokens = bs(INK, f"/addresses/{addr}/token-balances")
-        shown = []
+        coins = []
         for tok in tokens if isinstance(tokens, list) else []:
             meta = tok.get("token") or {}
             amount = int(tok.get("value") or 0) / (10 ** int(meta.get("decimals") or 18))
             if amount <= 0:
                 continue
-            price = float(meta.get("exchange_rate") or 0)
-            if not price:
-                ca = meta.get("address_hash") or meta.get("address") or ""
-                try:
-                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []
-                    pairs = [p for p in pairs if p.get("chainId") == "ink"]
-                    if pairs:
-                        price = float(pairs[0].get("priceUsd") or 0)
-                except Exception:
-                    pass
+            ca = (meta.get("address_hash") or meta.get("address") or "").lower()
+            coins.append((meta, amount, ca))
+        prices = dex_prices([ca for _, _, ca in coins])
+        shown = []
+        total = bal * rate
+        for meta, amount, ca in coins:
+            price = float(meta.get("exchange_rate") or 0) or prices.get(ca, 0)
             usd = amount * price
+            total += usd
             sym = clean_symbol(meta.get("symbol"))
             txt = f"  {sym}: {amount:,.4f} (${usd:,.2f})" if price else f"  {sym}: {amount:,.4f} ($?)"
             shown.append((usd, txt))
@@ -308,6 +332,7 @@ def handle_wallet(chat_id, addr):
         lines.append(f"  Ink coins: {len(shown)}")
         for _, txt in shown:
             lines.append(txt)
+        lines.append(f"\nInk total: ${total:,.2f}")
     except Exception as e:
         lines.append(f"Ink error: {e}")
     for name, chain_id, symbol in CHAINS:
