@@ -166,7 +166,9 @@ def handle_top(chat_id, gainers=False):
     for i, c in enumerate(coins[:10], 1):
         dot = "🟢" if c["chg"] >= 0 else "🔴"
         lines.append(f"{i}. {c['sym']} {fmt_price(c['price'])} ({c['chg']:+.2f}%) {dot}\n   MC {fmt_usd(c['mcap'])} | Vol {fmt_usd(c['vol'])} | Liq {fmt_usd(c['liq'])}")
-    send(chat_id, "\n".join(lines))MORE = {}
+    send(chat_id, "\n".join(lines))
+
+MORE = {}
 def send_btn(chat_id, text, tx):
     if not tx: send(chat_id, text); return
     MORE[tx[2:18]] = tx
