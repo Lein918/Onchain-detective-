@@ -101,8 +101,8 @@ def set_commands():
         {"command":"about","description":"Get some about info"},
         {"command":"arch","description":"Track Arch buys live"},
         {"command":"add","description":"Track buys of a token live"},
-        {"command":"top","description":"Top 10 Ink coins by market cap"},
-        {"command":"gainers","description":"Top 10 Ink gainers 24h"},
+        {"command":"top","description":"Top 15 Ink memecoins by market cap"},
+        {"command":"gainers","description":"Top 15 Ink memecoin gainers 24h"},
         {"command":"stocks","description":"Ink xStock prices"},
         {"command":"stock","description":"Check a stock, e.g. /stock NVDA"},
         {"command":"stop","description":"Stop tracking"},
@@ -122,38 +122,54 @@ def handle_stocks(chat_id, arg=""):
     lines.append("\nTry /stock NVDA")
     send(chat_id, "\n".join(lines))
 
-SKIP = {"USDC","USDT","USDT0","USDG","RLUSD","PYUSD","GHO","EURC","WETH","ETH","WBTC","KBTC","CBBTC"}
+SKIP = {"USDC","USDT","USDT0","USDG","RLUSD","PYUSD","GHO","EURC","WETH","ETH","WBTC","KBTC","CBBTC",
+"LINK","WEETH","RSETH","PRIME","SOLVBTC","WYLDS","REUSD","XAUTO","FRXUSD","USDE","SUSDE",
+"DAI","FRAX","LUSD","CRVUSD","TBTC","LBTC","RENBTC","WSTETH","CBETH","RETH","EZETH","PUFETH"}
 _ink_cache = {"time":0,"coins":[]}
 
 def ink_coins():
     if _ink_cache["coins"] and time.time() - _ink_cache["time"] < 300:
         return _ink_cache["coins"]
     coins = []
+    path = "/tokens?type=ERC-20&sort=circulating_market_cap&order=desc"
     try:
-        data = bs(INK, "/tokens?type=ERC-20&sort=circulating_market_cap&order=desc")
-        items = data.get("items", []) if isinstance(data, dict) else []
-        print("blockscout tokens", len(items), flush=True)
-        for t in items:
-            sym = (t.get("symbol") or "").upper()
-            if not sym or sym in SKIP or stock_ticker(sym): continue
-            if t.get("reputation") == "scam": continue
-            mcap = float(t.get("circulating_market_cap") or 0)
-            price = float(t.get("exchange_rate") or 0)
-            if mcap <= 0 or price <= 0: continue
-            addr = t.get("address_hash") or t.get("address") or ""
-            coins.append({"sym":sym,"addr":addr,"price":price,"mcap":mcap,
-                          "vol":float(t.get("volume_24h") or 0),"liq":0,"chg":0})
-            if len(coins) >= 25: break
-        for c in coins:
-            if c["addr"]:
-                info = dex_info(c["addr"])
-                if info:
-                    c["chg"] = info.get("chg", 0); c["liq"] = info.get("liq", 0)
-                    if info.get("price"): c["price"] = info["price"]
-            time.sleep(0.2)
+        for page in range(6):
+            data = bs(INK, path)
+            items = data.get("items", []) if isinstance(data, dict) else []
+            print("blockscout page", page, len(items), flush=True)
+            for t in items:
+                sym = (t.get("symbol") or "").upper()
+                if not sym or sym in SKIP or stock_ticker(sym): continue
+                if t.get("reputation") == "scam": continue
+                mcap = float(t.get("circulating_market_cap") or 0)
+                price = float(t.get("exchange_rate") or 0)
+                if mcap < 10000 or mcap > 50_000_000: continue
+                if price <= 0 or price > 20: continue
+                addr = t.get("address_hash") or t.get("address") or ""
+                if not addr: continue
+                info = dex_info(addr)
+                if not info or info.get("liq", 0) < 5000: continue
+                coins.append({"sym":sym,"addr":addr,"price":info.get("price") or price,
+                              "mcap":info.get("mcap") or mcap,
+                              "vol":float(t.get("volume_24h") or 0),
+                              "liq":info.get("liq",0),"chg":info.get("chg",0)})
+                if len(coins) >= 30: break
+                time.sleep(0.2)
+            if len(coins) >= 30: break
+            nxt = data.get("next_page_params") if isinstance(data, dict) else None
+            if not nxt: break
+            query = "&".join(f"{k}={v}" for k, v in nxt.items() if v is not None)
+            path = f"/tokens?type=ERC-20&sort=circulating_market_cap&order=desc&{query}"
     except Exception as e:
         print("ink coins error", repr(e), flush=True)
-    print("ink coins found", len(coins), flush=True)
+    if not any(c["addr"].lower() == ARCH.lower() for c in coins):
+        info = dex_info(ARCH)
+        if info:
+            coins.append({"sym":"ARCH","addr":ARCH,"price":info.get("price",0),
+                          "mcap":info.get("mcap",0),"vol":0,
+                          "liq":info.get("liq",0),"chg":info.get("chg",0)})
+    coins.sort(key=lambda c: c["mcap"], reverse=True)
+    print("ink memecoins found", len(coins), [c["sym"] for c in coins[:15]], flush=True)
     if coins:
         _ink_cache["time"] = time.time(); _ink_cache["coins"] = coins
     return coins
@@ -162,10 +178,20 @@ def handle_top(chat_id, gainers=False):
     coins = ink_coins()
     if not coins: send(chat_id, "Could not fetch Ink coins right now."); return
     coins = sorted(coins, key=lambda c: c["chg"] if gainers else c["mcap"], reverse=True)
-    lines = ["🚀 Top 10 Ink Gainers (24h)" if gainers else "🏆 Top 10 Ink Coins by Market Cap", ""]
-    for i, c in enumerate(coins[:10], 1):
+    top = coins[:15]
+    lines = ["🚀 Top 15 Ink Memecoin Gainers (24h)" if gainers else "🏆 Top 15 Ink Memecoins by Market Cap", ""]
+    for i, c in enumerate(top, 1):
         dot = "🟢" if c["chg"] >= 0 else "🔴"
         lines.append(f"{i}. {c['sym']} {fmt_price(c['price'])} ({c['chg']:+.2f}%) {dot}\n   MC {fmt_usd(c['mcap'])} | Vol {fmt_usd(c['vol'])} | Liq {fmt_usd(c['liq'])}")
+    if not any(c["addr"].lower() == ARCH.lower() for c in top):
+        arch = next((c for c in coins if c["addr"].lower() == ARCH.lower()), None)
+        if not arch:
+            info = dex_info(ARCH)
+            arch = {"sym":"ARCH","addr":ARCH,"price":info.get("price",0),
+                    "mcap":info.get("mcap",0),"vol":0,
+                    "liq":info.get("liq",0),"chg":info.get("chg",0)}
+        dot = "🟢" if arch["chg"] >= 0 else "🔴"
+        lines.append(f"\n🖋 Dev coin: ARCH {fmt_price(arch['price'])} ({arch['chg']:+.2f}%) {dot}\n   MC {fmt_usd(arch['mcap'])} | Liq {fmt_usd(arch['liq'])}")
     send(chat_id, "\n".join(lines))
 
 MORE = {}
@@ -366,9 +392,9 @@ def main():
                 if not chat_id or not text: continue
                 low = text.lower(); parts = text.split()
                 if low.startswith("/start"):
-                    send(chat_id, "🖋 Ink Bot\n\n/arch - Track Arch buys live\n/add 0x... - Track any Ink token\n/top - Top 10 Ink coins by MC\n/gainers - Top 10 Ink gainers\n/stocks - xStock prices\n/stock NVDA - Check a stock\n\nOr send a wallet / tx hash")
+                    send(chat_id, "🖋 Ink Bot\n\n/arch - Track Arch buys live\n/add 0x... - Track any Ink token\n/top - Top 15 Ink memecoins by MC\n/gainers - Top 15 Ink memecoin gainers\n/stocks - xStock prices\n/stock NVDA - Check a stock\n\nOr send a wallet / tx hash")
                 elif low.startswith("/about"):
-                    send(chat_id, "🖋 Ink buy tracker bot. Track Arch and any Ink token, check wallets, top Ink coins and xStocks.")
+                    send(chat_id, "🖋 Ink buy tracker bot. Track Arch and any Ink token, check wallets, top Ink memecoins and xStocks.")
                 elif low.startswith("/add"): handle_add(chat_id, parts[1] if len(parts) > 1 else "")
                 elif low.startswith("/top"): handle_top(chat_id)
                 elif low.startswith("/gainers"): handle_top(chat_id, gainers=True)
