@@ -1,5 +1,6 @@
 import os, re, json, time, urllib.request, urllib.error
 from datetime import datetime
+
 class _Resp:
     def __init__(self, d):
         self.d = d
@@ -33,8 +34,8 @@ ARCH = "0xb816F5951a2e568d6EAE351443c789C4F9Fb55A7"
 ARCH_POOL = "0x9f096a3a10096C36282C6a0A96e4Fa284bdb7a70"
 INK = 57073
 
-trackers = {}      # chat_id -> set of last seen transfer keys
-watchers = {}      # chat_id -> {wallet: last_tx_hash}
+trackers = {}
+watchers = {}
 
 def http_json(url, data=None):
     for attempt in range(3):
@@ -116,8 +117,9 @@ def handle_more(chat_id, tx):
         f"8. Network fee: {fee:.6f}\n"
         f"9. Hash: {tx}")
     send_holdings(chat_id, to)
+
 def send_holdings(chat_id, to):
-      try:
+    try:
         lines = []
         total = 0
         acc = bs(57073, f"/addresses/{to}") or {}
@@ -139,7 +141,7 @@ def send_holdings(chat_id, to):
             if not r:
                 ca = tk.get("address_hash") or tk.get("address") or ""
                 try:
-                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []  
+                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []
                     pairs = [p for p in pairs if p.get("chainId") == "ink"]
                     if pairs:
                         r = float(pairs[0].get("priceUsd") or 0)
@@ -155,7 +157,6 @@ def send_holdings(chat_id, to):
             send(chat_id, txt[i:i+3500])
     except Exception as e:
         send(chat_id, f"Holdings error: {e}")
-        
 
 def handle_cb(upd):
     cb = upd.get("callback_query")
@@ -174,7 +175,6 @@ def handle_cb(upd):
         else:
             send(chat_id, "That button expired. Wait for a new alert.")
     return True
-    
 
 def short(a):
     return f"{a[:6]}...{a[-4:]}" if a and len(a) > 12 else (a or "?")
@@ -194,7 +194,6 @@ def clean_symbol(s):
     s = re.sub(r"[^A-Za-z0-9 ]", "", s or "")[:12].strip()
     return s or "TOKEN"
 
-# ---------- Arch / token tracking ----------
 def arch_transfers(limit=10):
     data = bs(INK, f"/tokens/{ARCH}/transfers")
     return data.get("items", [])[:limit]
@@ -250,11 +249,9 @@ def check_trackers():
         for t in new:
             send_btn(chat_id, "🚨 New Arch transaction\n\n" + format_transfer(t), t.get("transaction_hash"))
             seen.add(transfer_key(t))
-        # keep memory small
         if len(seen) > 200:
             trackers[chat_id] = {transfer_key(t) for t in items}
 
-# ---------- Tx lookup (A) ----------
 def handle_tx(chat_id, tx_hash):
     for name, chain_id, symbol in CHAINS:
         try:
@@ -279,34 +276,54 @@ def handle_tx(chat_id, tx_hash):
         return
     send(chat_id, "Transaction not found on Ink, Ethereum, Arbitrum, Optimism or Polygon.")
 
-# ---------- Wallet balance + watch (B) ----------
 def handle_wallet(chat_id, addr):
     lines = [f"👛 {short(addr)}\n"]
+    try:
+        info = bs(INK, f"/addresses/{addr}")
+        bal = int(info.get("coin_balance") or 0) / 1e18
+        rate = float(info.get("exchange_rate") or 0)
+        lines.append(f"Ink: {bal:.6f} ETH (${bal*rate:,.2f})")
+        tokens = bs(INK, f"/addresses/{addr}/token-balances")
+        shown = []
+        for tok in tokens if isinstance(tokens, list) else []:
+            meta = tok.get("token") or {}
+            amount = int(tok.get("value") or 0) / (10 ** int(meta.get("decimals") or 18))
+            if amount <= 0:
+                continue
+            price = float(meta.get("exchange_rate") or 0)
+            if not price:
+                ca = meta.get("address_hash") or meta.get("address") or ""
+                try:
+                    pairs = (http_json(f"https://api.dexscreener.com/latest/dex/tokens/{ca}") or {}).get("pairs") or []
+                    pairs = [p for p in pairs if p.get("chainId") == "ink"]
+                    if pairs:
+                        price = float(pairs[0].get("priceUsd") or 0)
+                except Exception:
+                    pass
+            usd = amount * price
+            sym = clean_symbol(meta.get("symbol"))
+            txt = f"  {sym}: {amount:,.4f} (${usd:,.2f})" if price else f"  {sym}: {amount:,.4f} ($?)"
+            shown.append((usd, txt))
+        shown.sort(reverse=True)
+        lines.append(f"  Ink coins: {len(shown)}")
+        for _, txt in shown:
+            lines.append(txt)
+    except Exception as e:
+        lines.append(f"Ink error: {e}")
     for name, chain_id, symbol in CHAINS:
+        if chain_id == INK:
+            continue
         try:
             info = bs(chain_id, f"/addresses/{addr}")
             bal = int(info.get("coin_balance") or 0) / 1e18
             rate = float(info.get("exchange_rate") or 0)
             lines.append(f"{name}: {bal:.6f} {symbol} (${bal*rate:,.2f})")
-            tokens = bs(chain_id, f"/addresses/{addr}/token-balances")
-            shown = []
-            for tok in tokens if isinstance(tokens, list) else []:
-                meta = tok.get("token") or {}
-                price = float(meta.get("exchange_rate") or 0)
-                if price <= 0:
-                    continue
-                amount = int(tok.get("value") or 0) / (10 ** int(meta.get("decimals") or 18))
-                usd = amount * price
-                if usd < 1:
-                    continue
-                shown.append((usd, f"  {clean_symbol(meta.get('symbol'))}: {amount:,.2f} (${usd:,.2f})"))
-                shown.sort(reverse=True)
-            for _, txt in shown[:5]:
-                lines.append(txt)
         except Exception:
             pass
         time.sleep(0.6)
-    send(chat_id, "\n".join(lines))
+    txt = "\n".join(lines)
+    for i in range(0, len(txt), 3500):
+        send(chat_id, txt[i:i+3500])
 
 def main():
     offset = None
@@ -328,7 +345,6 @@ def main():
             data = r.json()
             for upd in data.get("result", []):
                 offset = upd["update_id"] + 1
-    
                 if handle_cb(upd):
                     continue
                 msg = upd.get("message") or {}
@@ -348,7 +364,6 @@ def main():
                     handle_tx(chat_id, text)
                 elif text.startswith("0x") and len(text) == 42:
                     handle_wallet(chat_id, text)
-                    send_holdings(chat_id, text)
                 else:
                     send(chat_id,
                         "Send a wallet, tx hash, or /arch")
