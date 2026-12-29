@@ -128,38 +128,40 @@ _ink_cache = {"time":0,"coins":[]}
 def ink_coins():
     if _ink_cache["coins"] and time.time() - _ink_cache["time"] < 300:
         return _ink_cache["coins"]
-    coins = {}
-    for page in (1,2):
-        try:
-            url = f"https://api.geckoterminal.com/api/v2/networks/ink/pools?include=base_token,quote_token,dex&page={page}"
-            req = urllib.request.Request(url, headers={"Accept":"application/json","User-Agent":"Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as r: data = json.loads(r.read().decode())
-            included = {x["id"]: x for x in data.get("included", [])}
-            for pool in data.get("data", []):
-                a = pool.get("attributes") or {}
-                rel = ((pool.get("relationships") or {}).get("base_token") or {}).get("data") or {}
-                tok = included.get(rel.get("id")) or {}
-                sym = ((tok.get("attributes") or {}).get("symbol") or "").upper()
-                if not sym or sym in SKIP or stock_ticker(sym): continue
-                mcap = float(a.get("market_cap_usd") or a.get("fdv_usd") or 0)
-                liq = float(a.get("reserve_in_usd") or 0)
-                if mcap <= 0 or liq < 1000: continue
-                coin = {"sym":sym,"price":float(a.get("base_token_price_usd") or 0),"mcap":mcap,"liq":liq,
-                        "chg":float((a.get("price_change_percentage") or {}).get("h24") or 0),
-                        "vol":float((a.get("volume_usd") or {}).get("h24") or 0)}
-                if sym not in coins or liq > coins[sym]["liq"]: coins[sym] = coin
-            time.sleep(1)
-        except Exception as e: print("gecko error", page, repr(e), flush=True)
-    result = list(coins.values())
-    print("ink coins found", len(result), flush=True)
-    if result:
-        _ink_cache["time"] = time.time(); _ink_cache["coins"] = result
-    return result
+    coins = []
+    try:
+        data = bs(INK, "/tokens?type=ERC-20&sort=circulating_market_cap&order=desc")
+        items = data.get("items", []) if isinstance(data, dict) else []
+        print("blockscout tokens", len(items), flush=True)
+        for t in items:
+            sym = (t.get("symbol") or "").upper()
+            if not sym or sym in SKIP or stock_ticker(sym): continue
+            if t.get("reputation") == "scam": continue
+            mcap = float(t.get("circulating_market_cap") or 0)
+            price = float(t.get("exchange_rate") or 0)
+            if mcap <= 0 or price <= 0: continue
+            addr = t.get("address_hash") or t.get("address") or ""
+            coins.append({"sym":sym,"addr":addr,"price":price,"mcap":mcap,
+                          "vol":float(t.get("volume_24h") or 0),"liq":0,"chg":0})
+            if len(coins) >= 25: break
+        for c in coins:
+            if c["addr"]:
+                info = dex_info(c["addr"])
+                if info:
+                    c["chg"] = info.get("chg", 0); c["liq"] = info.get("liq", 0)
+                    if info.get("price"): c["price"] = info["price"]
+            time.sleep(0.2)
+    except Exception as e:
+        print("ink coins error", repr(e), flush=True)
+    print("ink coins found", len(coins), flush=True)
+    if coins:
+        _ink_cache["time"] = time.time(); _ink_cache["coins"] = coins
+    return coins
 
 def handle_top(chat_id, gainers=False):
     coins = ink_coins()
     if not coins: send(chat_id, "Could not fetch Ink coins right now."); return
-    coins.sort(key=lambda c: c["chg"] if gainers else c["mcap"], reverse=True)
+    coins = sorted(coins, key=lambda c: c["chg"] if gainers else c["mcap"], reverse=True)
     lines = ["🚀 Top 10 Ink Gainers (24h)" if gainers else "🏆 Top 10 Ink Coins by Market Cap", ""]
     for i, c in enumerate(coins[:10], 1):
         dot = "🟢" if c["chg"] >= 0 else "🔴"
