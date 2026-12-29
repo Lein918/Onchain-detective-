@@ -1,5 +1,4 @@
 import os, re, json, time, urllib.request, urllib.error
-from datetime import datetime
 
 class _Resp:
     def __init__(self, d): self.d = d
@@ -38,25 +37,26 @@ def bs(chain_id, path):
     sep = "&" if "?" in path else "?"
     return http_json(f"https://api.blockscout.com/{chain_id}/api/v2{path}{sep}apikey={BS_KEY}")
 
-def dex_prices(addrs):
-    prices = {}; addrs = [a for a in addrs if a]
-    for i in range(0, len(addrs), 30):
-        chunk = addrs[i:i+30]
-        try:
-            req = urllib.request.Request("https://api.dexscreener.com/tokens/v1/ink/"+",".join(chunk), headers={"User-Agent":"Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as r: data = json.loads(r.read().decode())
-            pairs = data if isinstance(data, list) else (data.get("pairs") or [])
-            best = {}
-            for p in pairs:
-                base = ((p.get("baseToken") or {}).get("address") or "").lower()
-                if not base: continue
-                liq = float(((p.get("liquidity") or {}).get("usd")) or 0)
-                if base not in best or liq > best[base][0]: best[base] = (liq, float(p.get("priceUsd") or 0))
-            for addr, (_, price) in best.items():
-                if price: prices[addr] = price
-        except Exception as e: print("dex error", e)
-        time.sleep(0.3)
-    return prices
+def dex_pairs(addr):
+    try:
+        req = urllib.request.Request(f"https://api.dexscreener.com/tokens/v1/ink/{addr}", headers={"User-Agent":"Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as r: data = json.loads(r.read().decode())
+        pairs = data if isinstance(data, list) else (data.get("pairs") or [])
+        return [p for p in pairs if ((p.get("baseToken") or {}).get("address") or "").lower() == addr.lower()]
+    except Exception as e:
+        print("dex error", e, flush=True); return []
+
+def dex_info(addr):
+    pairs = dex_pairs(addr)
+    if not pairs: return {}
+    p = max(pairs, key=lambda x: float(((x.get("liquidity") or {}).get("usd")) or 0))
+    return {"price":float(p.get("priceUsd") or 0),"native":float(p.get("priceNative") or 0),
+            "mcap":float(p.get("marketCap") or p.get("fdv") or 0),
+            "liq":float(((p.get("liquidity") or {}).get("usd")) or 0),
+            "chg":float(((p.get("priceChange") or {}).get("h24")) or 0),
+            "dex":p.get("dexId") or "DEX","pair":p.get("pairAddress") or "",
+            "symbol":((p.get("baseToken") or {}).get("symbol") or "TOKEN"),
+            "quote":((p.get("quoteToken") or {}).get("symbol") or "WETH")}
 
 STOCKS = {"AAPL","MSFT","GOOGL","NVDA","SPY","QQQ","GME","TSLA","AMZN","META","NFLX","AMD","COIN","PLTR","HOOD"}
 _stock_cache = {}
@@ -66,43 +66,103 @@ def stock_ticker(sym):
     if s.endswith("X") and s[:-1] in STOCKS: return s[:-1]
     return s if s in STOCKS else None
 
-def stock_price(ticker):
+def stock_quote(ticker):
     now = time.time()
-    if ticker in _stock_cache and now - _stock_cache[ticker][1] < 60:
-        return _stock_cache[ticker][0]
+    if ticker in _stock_cache and now - _stock_cache[ticker][2] < 60:
+        return _stock_cache[ticker][0], _stock_cache[ticker][1]
     try:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=1d"
         req = urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=15) as r: data = json.loads(r.read().decode())
-        meta = data["chart"]["result"][0]["meta"]
-        price = float(meta.get("regularMarketPrice") or meta.get("previousClose") or 0)
-        if price: _stock_cache[ticker] = (price, now)
-        print("stock", ticker, price, flush=True)
-        return price
+        with urllib.request.urlopen(req, timeout=15) as r:
+            meta = json.loads(r.read().decode())["chart"]["result"][0]["meta"]
+        price = float(meta.get("regularMarketPrice") or 0)
+        prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0)
+        pct = (price/prev - 1) * 100 if price and prev else 0
+        _stock_cache[ticker] = (price, pct, now)
+        return price, pct
     except Exception as e:
-        print("stock error", ticker, repr(e), flush=True); return 0
+        print("stock error", ticker, repr(e), flush=True); return 0, 0
 
+def stock_price(ticker): return stock_quote(ticker)[0]
 def fmt_amt(v): return f"{v:,.6f}" if 0 < v < 0.01 else f"{v:,.4f}"
+def fmt_usd(v):
+    if v >= 1_000_000: return f"${v/1_000_000:.2f}M"
+    if v >= 1_000: return f"${v/1_000:.1f}K"
+    return f"${v:,.0f}"
+def fmt_price(v): return f"${v:,.4f}" if v >= 0.01 else f"${v:.8f}".rstrip("0")
 
 def send(chat_id, text):
     try: http_json(f"{TG}/sendMessage", {"chat_id":chat_id,"text":text,"disable_web_page_preview":True})
     except Exception as e: print("send error", e)
+
+def set_commands():
+    cmds = [
+        {"command":"start","description":"Start the bot"},
+        {"command":"about","description":"Get some about info"},
+        {"command":"arch","description":"Track Arch buys live"},
+        {"command":"add","description":"Track buys of a token live"},
+        {"command":"top","description":"Top 10 Ink coins by market cap"},
+        {"command":"gainers","description":"Top 10 Ink gainers 24h"},
+        {"command":"stocks","description":"Ink xStock prices"},
+        {"command":"stock","description":"Check a stock, e.g. /stock NVDA"},
+        {"command":"stop","description":"Stop tracking"},
+    ]
+    try:
+        http_json(f"{TG}/setMyCommands", {"commands":cmds}); print("commands set", flush=True)
+    except Exception as e: print("setMyCommands error", e, flush=True)
 
 def handle_stocks(chat_id, arg=""):
     tickers = [arg.upper()] if arg else ["AAPL","MSFT","NVDA","GOOGL","SPY","QQQ","GME"]
     lines = ["📈 Stock prices (Ink xStocks)"]
     for t in tickers:
         t = stock_ticker(t) or re.sub(r"[^A-Za-z]","",t).upper()
-        p = stock_price(t)
-        lines.append(f"{t}x: ${p:,.2f}" if p else f"{t}x: price unavailable")
+        p, pct = stock_quote(t)
+        dot = "🟢" if pct >= 0 else "🔴"
+        lines.append(f"{t}x: ${p:,.2f} ({pct:+.2f}%) {dot}" if p else f"{t}x: price unavailable")
     lines.append("\nTry /stock NVDA")
+    send(chat_id, "\n".join(lines))
+
+SKIP = {"USDC","USDT","USDT0","USDG","RLUSD","PYUSD","GHO","EURC","WETH","ETH","WBTC","KBTC","CBBTC"}
+
+def ink_coins():
+    coins = {}
+    for page in (1,2,3):
+        try:
+            req = urllib.request.Request(f"https://api.geckoterminal.com/api/v2/networks/ink/pools?page={page}", headers={"Accept":"application/json","User-Agent":"Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=20) as r: data = json.loads(r.read().decode())
+            included = {x["id"]: x for x in data.get("included", [])}
+            for pool in data.get("data", []):
+                a = pool.get("attributes") or {}
+                rel = ((pool.get("relationships") or {}).get("base_token") or {}).get("data") or {}
+                tok = included.get(rel.get("id")) or {}
+                sym = ((tok.get("attributes") or {}).get("symbol") or "").upper()
+                if not sym or sym in SKIP or stock_ticker(sym): continue
+                mcap = float(a.get("market_cap_usd") or a.get("fdv_usd") or 0)
+                liq = float(a.get("reserve_in_usd") or 0)
+                if mcap <= 0 or liq < 1000: continue
+                coin = {"sym":sym,"price":float(a.get("base_token_price_usd") or 0),"mcap":mcap,"liq":liq,
+                        "chg":float((a.get("price_change_percentage") or {}).get("h24") or 0),
+                        "vol":float((a.get("volume_usd") or {}).get("h24") or 0)}
+                if sym not in coins or liq > coins[sym]["liq"]: coins[sym] = coin
+        except Exception as e: print("gecko error", page, repr(e), flush=True)
+    return list(coins.values())
+
+def handle_top(chat_id, gainers=False):
+    coins = ink_coins()
+    if not coins: send(chat_id, "Could not fetch Ink coins right now."); return
+    coins.sort(key=lambda c: c["chg"] if gainers else c["mcap"], reverse=True)
+    lines = ["🚀 Top 10 Ink Gainers (24h)" if gainers else "🏆 Top 10 Ink Coins by Market Cap", ""]
+    for i, c in enumerate(coins[:10], 1):
+        dot = "🟢" if c["chg"] >= 0 else "🔴"
+        lines.append(f"{i}. {c['sym']} {fmt_price(c['price'])} ({c['chg']:+.2f}%) {dot}\n   MC {fmt_usd(c['mcap'])} | Vol {fmt_usd(c['vol'])} | Liq {fmt_usd(c['liq'])}")
     send(chat_id, "\n".join(lines))
 
 MORE = {}
 def send_btn(chat_id, text, tx):
     if not tx: send(chat_id, text); return
     MORE[tx[2:18]] = tx
-    kb = {"inline_keyboard":[[{"text":"Tell me more","callback_data":"more:"+tx[2:18]}]]}
+    kb = {"inline_keyboard":[[{"text":"🔗 Tx","url":f"https://explorer.inkonchain.com/tx/{tx}"},
+                               {"text":"Tell me more","callback_data":"more:"+tx[2:18]}]]}
     try: http_json(f"{TG}/sendMessage", {"chat_id":chat_id,"text":text,"disable_web_page_preview":True,"reply_markup":kb})
     except Exception as e: print("send_btn error", e)
 
@@ -120,10 +180,10 @@ def handle_more(chat_id, tx):
     amt = int(tot.get("value") or 0) / 10**int(tot.get("decimals") or 18)
     tok = t.get("token") or {}
     rate = float(tok.get("exchange_rate") or 0)
+    if not rate and stock_ticker(tok.get("symbol")): rate = stock_price(stock_ticker(tok.get("symbol")))
     if not rate:
         ca = (tok.get("address_hash") or tok.get("address") or "").lower()
-        rate = dex_prices([ca]).get(ca, 0)
-    if not rate and stock_ticker(tok.get("symbol")): rate = stock_price(stock_ticker(tok.get("symbol")))
+        rate = dex_info(ca).get("price", 0)
     frm = (t.get("from") or d.get("from") or {}).get("hash","?")
     to = (t.get("to") or d.get("to") or {}).get("hash","?")
     send(chat_id, f"1. Date: {date}\n2. Time: {tim} UTC\n3. USD: ${amt*rate:,.2f}\n4. Amount: {fmt_amt(amt)}\n5. Token: {tok.get('name','?')} ({tok.get('symbol','?')})\n6. Sender: {frm}\n7. Receiver: {to}\n8. Network fee: {fee:.6f}\n9. Hash: {tx}")
@@ -141,13 +201,12 @@ def send_holdings(chat_id, to):
             tk = b.get("token") or {}
             if tk.get("type") not in (None,"ERC-20"): continue
             amt2 = int(b.get("value") or 0) / 10**int(tk.get("decimals") or 18)
-            if amt2 <= 0: continue
-            coins.append((tk, amt2, (tk.get("address_hash") or tk.get("address") or "").lower()))
-        prices = dex_prices([ca for _,_,ca in coins])
+            if amt2 > 0: coins.append((tk, amt2, (tk.get("address_hash") or tk.get("address") or "").lower()))
         for tk, amt2, ca in coins:
             sym = tk.get("symbol") or tk.get("name") or "?"
-            r = float(tk.get("exchange_rate") or 0) or prices.get(ca,0)
+            r = float(tk.get("exchange_rate") or 0)
             if not r and stock_ticker(sym): r = stock_price(stock_ticker(sym))
+            if not r: r = dex_info(ca).get("price", 0)
             usd = amt2*r; total += usd
             lines.append((usd, f"{sym}: {fmt_amt(amt2)} (${usd:,.2f})" if r else f"{sym}: {fmt_amt(amt2)} ($?)"))
         lines.sort(reverse=True)
@@ -168,45 +227,74 @@ def handle_cb(upd):
     return True
 
 def short(a): return f"{a[:6]}...{a[-4:]}" if a and len(a)>12 else (a or "?")
-
 def fmt_amount(raw, decimals):
     try: v = int(raw) / (10**int(decimals or 18))
     except Exception: return "?"
     if v >= 1000: return f"{v:,.0f}"
     if v >= 1: return f"{v:,.2f}"
     return f"{v:.6f}".rstrip("0").rstrip(".")
-
 def clean_symbol(s): return re.sub(r"[^A-Za-z0-9 ]","",s or "")[:12].strip() or "TOKEN"
-def arch_transfers(limit=10): return bs(INK, f"/tokens/{ARCH}/transfers").get("items",[])[:limit]
+def token_transfers(addr, limit=10): return bs(INK, f"/tokens/{addr}/transfers").get("items",[])[:limit]
 def transfer_key(t): return f"{t.get('transaction_hash')}-{t.get('from',{}).get('hash')}-{t.get('to',{}).get('hash')}-{t.get('total',{}).get('value')}"
 
-def format_transfer(t):
+def format_transfer(t, symbol="ARCH", pool=ARCH_POOL, info=None):
     frm = (t.get("from") or {}).get("hash",""); to = (t.get("to") or {}).get("hash","")
-    total = t.get("total") or {}; amount = fmt_amount(total.get("value","0"), total.get("decimals",18))
-    if frm.lower() == ARCH_POOL.lower(): kind, wallet = "🟢 BUY", to
-    elif to.lower() == ARCH_POOL.lower(): kind, wallet = "🔴 SELL", frm
-    else: kind, wallet = "⚪ TRANSFER", frm
-    ts = (t.get("timestamp") or "")[:16].replace("T"," ")
-    return f"{kind}  {amount} Arch\nWallet: {short(wallet)}\nFrom: {short(frm)}  To: {short(to)}\nTime: {ts} UTC\nTx: https://explorer.inkonchain.com/tx/{t.get('transaction_hash')}"
+    total = t.get("total") or {}
+    amt = int(total.get("value") or 0) / 10**int(total.get("decimals") or 18)
+    info = info or {}
+    if frm.lower() == pool.lower(): kind, wallet, verb = "BUY", to, "Spent"
+    elif to.lower() == pool.lower(): kind, wallet, verb = "SELL", frm, "Received"
+    else: kind, wallet, verb = "TRANSFER", frm, "Value"
+    usd = amt * info.get("price", 0); eth = amt * info.get("native", 0)
+    lines = [f"🖋 {symbol} {kind}", "", f"📜 {amt:,.4f} {symbol}"]
+    if eth: lines.append(f"💰 {verb}: {eth:.8f} ETH")
+    if usd: lines.append(f"💵 Value: ≈ ${usd:,.2f} / {eth:.4f} ETH")
+    if info.get("mcap"): lines.append(f"📊 Market cap: ≈ ${info['mcap']:,.2f}")
+    lines.append(f"👛 Wallet: {wallet[:8]}...{wallet[-6:]}")
+    if info.get("dex"): lines.append(f"🏊 Pool: {info['dex']} {symbol}/{info.get('quote','WETH')}")
+    return "\n".join(lines)
 
 def handle_arch(chat_id):
-    try: items = arch_transfers(10)
+    try: items = token_transfers(ARCH, 20)
     except Exception as e: send(chat_id, f"Arch lookup failed: {e}"); return
-    if not items: send(chat_id, "No Arch transactions found yet."); return
     trackers[chat_id] = {transfer_key(t) for t in items}
-    msg = "🕵️ Latest Arch transactions (Ink)\n\n" + "\n\n".join(format_transfer(t) for t in items)
-    msg += "\n\n✅ Live tracking ON. I'll alert you on every new Arch transaction. Send /stop to turn off."
-    send(chat_id, msg[:4000])
+    info = dex_info(ARCH)
+    send(chat_id, f"✅ Arch tracking ON\nPrice: {fmt_price(info.get('price',0))} ({info.get('chg',0):+.2f}% 24h)\nMarket cap: {fmt_usd(info.get('mcap',0))}\n\nI go alert only new BUY/SELL. Send /stop to turn off.")
+
+def handle_add(chat_id, addr):
+    if not (addr.startswith("0x") and len(addr) == 42):
+        send(chat_id, "Use like: /add 0xTokenContractAddress"); return
+    info = dex_info(addr)
+    if not info.get("pair"): send(chat_id, "No Ink pool found for that token on DexScreener."); return
+    try: items = token_transfers(addr, 20)
+    except Exception as e: send(chat_id, f"Lookup failed: {e}"); return
+    watchers.setdefault(chat_id, {})[addr.lower()] = {"addr":addr,"symbol":info["symbol"],"pool":info["pair"],"seen":{transfer_key(t) for t in items}}
+    send(chat_id, f"✅ Now tracking {info['symbol']} buys/sells live\nPrice: {fmt_price(info['price'])} ({info['chg']:+.2f}% 24h)\nMarket cap: {fmt_usd(info['mcap'])}\nPool: {info['dex']} {info['symbol']}/{info['quote']}\n\nSend /stop to turn off.")
 
 def check_trackers():
-    if not trackers: return
-    try: items = arch_transfers(20)
-    except Exception as e: print("tracker error", e); return
-    for chat_id, seen in list(trackers.items()):
-        for t in [x for x in reversed(items) if transfer_key(x) not in seen]:
-            send_btn(chat_id, "🚨 New Arch transaction\n\n"+format_transfer(t), t.get("transaction_hash"))
-            seen.add(transfer_key(t))
-        if len(seen) > 200: trackers[chat_id] = {transfer_key(t) for t in items}
+    if trackers:
+        try:
+            items = token_transfers(ARCH, 20); info = dex_info(ARCH)
+            for chat_id, seen in list(trackers.items()):
+                for t in [x for x in reversed(items) if transfer_key(x) not in seen]:
+                    frm = (t.get("from") or {}).get("hash",""); to = (t.get("to") or {}).get("hash","")
+                    if frm.lower() == ARCH_POOL.lower() or to.lower() == ARCH_POOL.lower():
+                        send_btn(chat_id, format_transfer(t, "ARCH", ARCH_POOL, info), t.get("transaction_hash"))
+                    seen.add(transfer_key(t))
+                if len(seen) > 200: trackers[chat_id] = {transfer_key(t) for t in items}
+        except Exception as e: print("tracker error", e, flush=True)
+    for chat_id, tokens in list(watchers.items()):
+        for key, w in list(tokens.items()):
+            try:
+                items = token_transfers(w["addr"], 20); info = dex_info(w["addr"])
+                if info.get("pair"): w["pool"] = info["pair"]
+                for t in [x for x in reversed(items) if transfer_key(x) not in w["seen"]]:
+                    frm = (t.get("from") or {}).get("hash",""); to = (t.get("to") or {}).get("hash","")
+                    if frm.lower() == w["pool"].lower() or to.lower() == w["pool"].lower():
+                        send_btn(chat_id, format_transfer(t, w["symbol"], w["pool"], info), t.get("transaction_hash"))
+                    w["seen"].add(transfer_key(t))
+                if len(w["seen"]) > 200: w["seen"] = {transfer_key(t) for t in items}
+            except Exception as e: print("watcher error", w["symbol"], e, flush=True)
 
 def handle_tx(chat_id, tx_hash):
     for name, chain_id, symbol in CHAINS:
@@ -223,18 +311,16 @@ def handle_wallet(chat_id, addr):
         info = bs(INK, f"/addresses/{addr}")
         bal = int(info.get("coin_balance") or 0)/1e18; rate = float(info.get("exchange_rate") or 0)
         lines.append(f"Ink: {bal:.6f} ETH (${bal*rate:,.2f})")
-        coins = []
-        for tok in bs(INK, f"/addresses/{addr}/token-balances") if isinstance(bs, object) else []:
-            pass
-        tokens = bs(INK, f"/addresses/{addr}/token-balances")
+        coins = []; tokens = bs(INK, f"/addresses/{addr}/token-balances")
         for tok in tokens if isinstance(tokens, list) else []:
             meta = tok.get("token") or {}
             amount = int(tok.get("value") or 0) / 10**int(meta.get("decimals") or 18)
             if amount > 0: coins.append((meta, amount, (meta.get("address_hash") or meta.get("address") or "").lower()))
-        prices = dex_prices([ca for _,_,ca in coins]); shown = []; total = bal*rate
+        shown = []; total = bal*rate
         for meta, amount, ca in coins:
-            price = float(meta.get("exchange_rate") or 0) or prices.get(ca,0)
+            price = float(meta.get("exchange_rate") or 0)
             if not price and stock_ticker(meta.get("symbol")): price = stock_price(stock_ticker(meta.get("symbol")))
+            if not price: price = dex_info(ca).get("price", 0)
             usd = amount*price; total += usd; sym = clean_symbol(meta.get("symbol"))
             shown.append((usd, f"  {sym}: {fmt_amt(amount)} (${usd:,.2f})" if price else f"  {sym}: {fmt_amt(amount)} ($?)"))
         shown.sort(reverse=True); lines.append(f"  Ink coins: {len(shown)}")
@@ -254,7 +340,7 @@ def handle_wallet(chat_id, addr):
 
 def main():
     offset = None; last_check = 0
-    print("Bot started", flush=True)
+    print("Bot started", flush=True); set_commands()
     while True:
         try:
             if time.time() - last_check > 60: last_check = time.time(); check_trackers()
@@ -267,16 +353,6 @@ def main():
                 msg = upd.get("message") or {}; chat_id = (msg.get("chat") or {}).get("id")
                 text = (msg.get("text") or "").strip()
                 if not chat_id or not text: continue
-                low = text.lower()
-                if low.startswith("/start"): send(chat_id, "Send a wallet address, a tx hash, /arch, /stocks, or /stock NVDA")
-                elif low.startswith("/stocks"): handle_stocks(chat_id)
-                elif low.startswith("/stock"):
-                    parts = text.split(); handle_stocks(chat_id, parts[1] if len(parts)>1 else "")
-                elif low.startswith("/arch"): handle_arch(chat_id)
-                elif low.startswith("/stop"): trackers.pop(chat_id, None); send(chat_id, "🛑 Arch tracking OFF")
-                elif text.startswith("0x") and len(text)==66: handle_tx(chat_id, text)
-                elif text.startswith("0x") and len(text)==42: handle_wallet(chat_id, text)
-                else: send(chat_id, "Send a wallet, tx hash, /arch, /stocks, or /stock NVDA")
-        except Exception as e: print("Error:", e, flush=True); time.sleep(5)
-
-if __name__ == "__main__": main()
+                low = text.lower(); parts = text.split()
+                if low.startswith("/start"):
+                    send(chat_id, "🖋 Ink Bot\n\n/arch - Track Arch buys live\n/add 0x... - Track any Ink token\n/top - Top 10 Ink coins by MC\n/gainers - Top 10 Ink gainers\n/stocks - xStock prices\n/stock NVDA - Check 
