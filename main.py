@@ -123,12 +123,16 @@ def handle_stocks(chat_id, arg=""):
     send(chat_id, "\n".join(lines))
 
 SKIP = {"USDC","USDT","USDT0","USDG","RLUSD","PYUSD","GHO","EURC","WETH","ETH","WBTC","KBTC","CBBTC"}
+_ink_cache = {"time":0,"coins":[]}
 
 def ink_coins():
+    if _ink_cache["coins"] and time.time() - _ink_cache["time"] < 300:
+        return _ink_cache["coins"]
     coins = {}
-    for page in (1,2,3):
+    for page in (1,2):
         try:
-            req = urllib.request.Request(f"https://api.geckoterminal.com/api/v2/networks/ink/pools?page={page}", headers={"Accept":"application/json","User-Agent":"Mozilla/5.0"})
+            url = f"https://api.geckoterminal.com/api/v2/networks/ink/pools?include=base_token,quote_token,dex&page={page}"
+            req = urllib.request.Request(url, headers={"Accept":"application/json","User-Agent":"Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=20) as r: data = json.loads(r.read().decode())
             included = {x["id"]: x for x in data.get("included", [])}
             for pool in data.get("data", []):
@@ -144,8 +148,13 @@ def ink_coins():
                         "chg":float((a.get("price_change_percentage") or {}).get("h24") or 0),
                         "vol":float((a.get("volume_usd") or {}).get("h24") or 0)}
                 if sym not in coins or liq > coins[sym]["liq"]: coins[sym] = coin
+            time.sleep(1)
         except Exception as e: print("gecko error", page, repr(e), flush=True)
-    return list(coins.values())
+    result = list(coins.values())
+    print("ink coins found", len(result), flush=True)
+    if result:
+        _ink_cache["time"] = time.time(); _ink_cache["coins"] = result
+    return result
 
 def handle_top(chat_id, gainers=False):
     coins = ink_coins()
@@ -155,9 +164,7 @@ def handle_top(chat_id, gainers=False):
     for i, c in enumerate(coins[:10], 1):
         dot = "🟢" if c["chg"] >= 0 else "🔴"
         lines.append(f"{i}. {c['sym']} {fmt_price(c['price'])} ({c['chg']:+.2f}%) {dot}\n   MC {fmt_usd(c['mcap'])} | Vol {fmt_usd(c['vol'])} | Liq {fmt_usd(c['liq'])}")
-    send(chat_id, "\n".join(lines))
-
-MORE = {}
+    send(chat_id, "\n".join(lines))MORE = {}
 def send_btn(chat_id, text, tx):
     if not tx: send(chat_id, text); return
     MORE[tx[2:18]] = tx
@@ -355,7 +362,7 @@ def main():
                 if not chat_id or not text: continue
                 low = text.lower(); parts = text.split()
                 if low.startswith("/start"):
-                                        send(chat_id, "🖋 Ink Bot\n\n/arch - Track Arch buys live\n/add 0x... - Track any Ink token\n/top - Top 10 Ink coins by MC\n/gainers - Top 10 Ink gainers\n/stocks - xStock prices\n/stock NVDA - Check a stock\n\nOr send a wallet / tx hash")
+                    send(chat_id, "🖋 Ink Bot\n\n/arch - Track Arch buys live\n/add 0x... - Track any Ink token\n/top - Top 10 Ink coins by MC\n/gainers - Top 10 Ink gainers\n/stocks - xStock prices\n/stock NVDA - Check a stock\n\nOr send a wallet / tx hash")
                 elif low.startswith("/about"):
                     send(chat_id, "🖋 Ink buy tracker bot. Track Arch and any Ink token, check wallets, top Ink coins and xStocks.")
                 elif low.startswith("/add"): handle_add(chat_id, parts[1] if len(parts) > 1 else "")
