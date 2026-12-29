@@ -355,4 +355,20 @@ def main():
                 if not chat_id or not text: continue
                 low = text.lower(); parts = text.split()
                 if low.startswith("/start"):
-                    send(chat_id, "🖋 Ink Bot\n\n/arch - Track Arch buys live\n/add 0x... - Track any Ink token\n/top - Top 10 Ink coins by MC\n/gainers - Top 10 Ink gainers\n/stocks - xStock prices\n/stock NVDA - Check 
+                                        send(chat_id, "🖋 Ink Bot\n\n/arch - Track Arch buys live\n/add 0x... - Track any Ink token\n/top - Top 10 Ink coins by MC\n/gainers - Top 10 Ink gainers\n/stocks - xStock prices\n/stock NVDA - Check a stock\n\nOr send a wallet / tx hash")
+                elif low.startswith("/about"):
+                    send(chat_id, "🖋 Ink buy tracker bot. Track Arch and any Ink token, check wallets, top Ink coins and xStocks.")
+                elif low.startswith("/add"): handle_add(chat_id, parts[1] if len(parts) > 1 else "")
+                elif low.startswith("/top"): handle_top(chat_id)
+                elif low.startswith("/gainers"): handle_top(chat_id, gainers=True)
+                elif low.startswith("/stocks"): handle_stocks(chat_id)
+                elif low.startswith("/stock"): handle_stocks(chat_id, parts[1] if len(parts) > 1 else "")
+                elif low.startswith("/arch"): handle_arch(chat_id)
+                elif low.startswith("/stop"):
+                    trackers.pop(chat_id, None); watchers.pop(chat_id, None); send(chat_id, "🛑 Tracking OFF")
+                elif text.startswith("0x") and len(text) == 66: handle_tx(chat_id, text)
+                elif text.startswith("0x") and len(text) == 42: handle_wallet(chat_id, text)
+                else: send(chat_id, "Send /start to see commands, or send a wallet / tx hash")
+        except Exception as e: print("Error:", e, flush=True); time.sleep(5)
+
+if __name__ == "__main__": main()
